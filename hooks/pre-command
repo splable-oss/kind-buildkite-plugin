@@ -1,0 +1,78 @@
+#!/bin/bash
+# Creates this job's kind cluster before its command runs, and leaves the
+# command KUBECONFIG, PATH with kind (and kubectl) on it, KIND_CLUSTER_NAME and
+# KIND_NODE, the control plane's container.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/kind.bash
+. "$DIR/../lib/kind.bash"
+
+version=${BUILDKITE_PLUGIN_KIND_VERSION:-}
+sha256=${BUILDKITE_PLUGIN_KIND_SHA256:-}
+node_image=${BUILDKITE_PLUGIN_KIND_NODE_IMAGE:-}
+config=${BUILDKITE_PLUGIN_KIND_CONFIG:-}
+wait=${BUILDKITE_PLUGIN_KIND_WAIT:-180s}
+want_kubectl=${BUILDKITE_PLUGIN_KIND_KUBECTL:-true}
+
+platform=$(kind_platform)
+if [ -z "$version" ]; then
+  version=$KIND_DEFAULT_VERSION
+  if ! sha256=$(kind_default_sha256 "$platform"); then
+    echo "kind publishes no $version binary for $platform" >&2
+    exit 1
+  fi
+elif [ -z "$sha256" ]; then
+  echo "version needs sha256: the SHA-256 of kind $version for $platform" >&2
+  exit 1
+fi
+
+name=$(kind_cluster_name)
+dir=$(kind_dir)
+mkdir -p "$dir/bin"
+
+echo "--- :kubernetes: kind $version"
+curl -fsSL -o "$dir/bin/kind" \
+  "https://github.com/kubernetes-sigs/kind/releases/download/$version/kind-$platform"
+got=$(sha256_of "$dir/bin/kind")
+if [ "$got" != "$sha256" ]; then
+  echo "kind $version for $platform has SHA-256 $got, not $sha256" >&2
+  exit 1
+fi
+chmod +x "$dir/bin/kind"
+
+export PATH="$dir/bin:$PATH"
+# Not the agent's own ~/.kube/config, which its other jobs share.
+export KUBECONFIG="$dir/kubeconfig"
+export KIND_CLUSTER_NAME="$name"
+export KIND_NODE="$name-control-plane"
+
+args=(create cluster --name "$name" --wait "$wait" --quiet)
+if [ -n "$node_image" ]; then
+  args+=(--image "$node_image")
+fi
+if [ -n "$config" ]; then
+  args+=(--config "$config")
+fi
+
+echo "--- :kubernetes: create $name"
+start=$(date +%s)
+kind "${args[@]}"
+echo "Ready in $(($(date +%s) - start))s"
+
+if [ "$want_kubectl" = true ] && ! command -v kubectl >/dev/null 2>&1; then
+  # The cluster's own version, so client and server never skew.
+  server=$(docker exec "$KIND_NODE" kubectl --kubeconfig /etc/kubernetes/admin.conf \
+    version -o json | sed -n 's/.*"gitVersion": *"\(v[0-9.]*\)[^"]*".*/\1/p' | tail -1)
+  os=${platform%-*} arch=${platform#*-}
+  base="https://dl.k8s.io/release/$server/bin/$os/$arch/kubectl"
+  echo "--- :kubernetes: kubectl $server"
+  curl -fsSL -o "$dir/bin/kubectl" "$base"
+  want=$(curl -fsSL "$base.sha256")
+  got=$(sha256_of "$dir/bin/kubectl")
+  if [ "$got" != "$want" ]; then
+    echo "kubectl $server for $platform has SHA-256 $got, not $want" >&2
+    exit 1
+  fi
+  chmod +x "$dir/bin/kubectl"
+fi

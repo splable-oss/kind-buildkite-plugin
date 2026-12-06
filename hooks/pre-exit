@@ -1,0 +1,23 @@
+#!/bin/bash
+# Deletes this job's kind cluster and what pre-command wrote, whatever the
+# step did: pre-exit runs after a failure, a cancel or a timeout, where a
+# trap in the command may not get the chance.
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/kind.bash
+. "$DIR/../lib/kind.bash"
+
+name=$(kind_cluster_name)
+dir=$(kind_dir)
+
+if [ -x "$dir/bin/kind" ]; then
+  echo "--- :kubernetes: delete $name"
+  "$dir/bin/kind" delete cluster --name "$name" || true
+elif docker inspect "$name-control-plane" >/dev/null 2>&1; then
+  # pre-command made the cluster and lost its kind: remove the containers
+  # kind labels as the cluster's.
+  echo "--- :kubernetes: remove $name's containers"
+  docker ps -aq --filter "label=io.x-k8s.kind.cluster=$name" | xargs -r docker rm -f || true
+fi
+rm -rf "$dir"

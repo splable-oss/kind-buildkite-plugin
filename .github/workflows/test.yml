@@ -1,0 +1,31 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: bats
+        run: docker run --rm -v "$PWD:/plugin:ro" buildkite/plugin-tester:v5.0.0
+      - name: plugin-linter
+        run: docker run --rm -v "$PWD:/plugin:ro" buildkite/plugin-linter:v3.2.0 --id splable-oss/kind
+      - name: shellcheck
+        run: docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:stable -x hooks/pre-command hooks/pre-exit lib/kind.bash tests/e2e.sh
+
+  # The hooks against a real kind cluster on the runner's Docker.
+  kind:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: pre-command, a command, pre-exit
+        env:
+          BUILDKITE_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: tests/e2e.sh
